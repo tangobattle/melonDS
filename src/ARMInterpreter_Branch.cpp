@@ -16,6 +16,7 @@
     with melonDS. If not, see http://www.gnu.org/licenses/.
 */
 
+#include <type_traits>
 #include "ARM.h"
 #include "NDS.h"
 #include "ARMInterpreter_Branch.h"
@@ -32,6 +33,14 @@ template<class T> void A_B(ARM* cpu_)
     T* cpu = static_cast<T*>(cpu_);
     s32 offset = (s32)(cpu->CurInstr << 8) >> 6;
     cpu->JumpTo(cpu->R[15] + offset);
+
+#ifndef JIT_ENABLED
+    // (The JIT times a block by interpreting it.)
+    if constexpr (std::is_same_v<T, ARMv4>)
+    {
+        if (offset == -16) cpu->WaitForSPI();
+    }
+#endif
 }
 
 template<class T> void A_BL(ARM* cpu_)

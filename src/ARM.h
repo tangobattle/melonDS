@@ -531,6 +531,11 @@ public:
 
     void JumpTo(u32 addr, bool restorecpsr = false);
 
+    // Called as a loop of three instructions goes round: if all it does
+    // is wait for an SPI transfer, waits until the end of the slice in
+    // one step. See ARM.cpp.
+    void WaitForSPI();
+
     template <CPUExecuteMode mode>
     void Execute();
 

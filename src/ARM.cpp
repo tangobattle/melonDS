@@ -469,6 +469,70 @@ void ARMv4::JumpTo(u32 addr, bool restorecpsr)
     }
 }
 
+// The ARM7 waits out every SPI transfer (the touch screen, the firmware)
+// by asking whether it is over, and between those it is most of what the
+// ARM7 does in a wireless battle:
+//
+//     loop: ldrh rd, [rn]        @ SPICNT
+//           ands rt, rd, #0x80   @ busy
+//           bne  loop
+//
+// The answer is an event's to change, and events run between slices. So
+// while the transfer is on, every lap until the end of the slice is the
+// same one: count how many whole ones fit, charge what they cost and
+// leave the registers as they do. What is left, less than a lap, runs as
+// always, and the slice ends on the instruction and the cycle it would
+// have.
+void ARMv4::WaitForSPI()
+{
+    // The branch has just refilled the pipeline from the top of the loop.
+    u32 load = NextInstr[0], test = NextInstr[1];
+    if ((load & 0xFFF00FFF) != 0xE1D000B0) return;
+    if ((test & 0xFFF00FFF) != 0xE2100080) return;
+    if ((CurInstr >> 28) != 0x1) return;
+
+    u32 rn = (load >> 16) & 0xF, rd = (load >> 12) & 0xF, rt = (test >> 12) & 0xF;
+    if (((test >> 16) & 0xF) != rd) return;
+    if (rn == rd || rn == rt || rd == 15 || rt == 15) return;
+    if (R[rn] != 0x040001C0) return;
+
+    u16 cnt = NDS.SPI.ReadCnt();
+    if (!(cnt & (1<<7))) return;
+
+    // A host that traps the loop or watches the register means to see
+    // every lap, and an interrupt about to be taken ends the wait here.
+    const u32 loop = R[15] - 4;
+    if (IsTrapped(loop) || IsTrapped(loop + 4) || IsTrapped(loop + 8) || IsWatched(0x040001C0)) return;
+    if (IRQ && !(CPSR & 0x80)) return;
+
+    u64 now = NDS.ARM7Timestamp + Cycles;
+    if (now >= NDS.ARM7Target) return;
+
+    // What the three charge, in the order they do.
+    s32 spent = Cycles;
+    u32 region = DataRegion;
+    s32 timing = DataCycles;
+    DataRegion = 0x040001C0;
+    DataCycles = NDS.ARM7MemTimings[0x040001C0 >> 15][0];
+    AddCycles_CDI();
+    AddCycles_C();
+    Cycles += NDS.ARM7MemTimings[CodeCycles][2] + NDS.ARM7MemTimings[CodeCycles][3];
+
+    s32 lap = Cycles - spent;
+    s32 laps = (s32)(NDS.ARM7Target - now - 1) / lap;
+    Cycles = spent + laps * lap;
+    if (laps == 0)
+    {
+        DataRegion = region;
+        DataCycles = timing;
+        return;
+    }
+
+    R[rd] = cnt;
+    R[rt] = cnt & (1<<7);
+    SetNZ(false, false);
+}
+
 void ARM::RestoreCPSR()
 {
     u32 oldcpsr = CPSR;
